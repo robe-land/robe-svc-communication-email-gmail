@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 from google.api_core.exceptions import AlreadyExists
+from google.cloud import pubsub_v1
 
 from robe_svc_communication_email_gmail.provision_resources import (
     ACK_DEADLINE_SECONDS,
@@ -15,27 +15,23 @@ from robe_svc_communication_email_gmail.provision_resources import (
 )
 
 
-def existing_subscription() -> SimpleNamespace:
-    return SimpleNamespace(
+def existing_subscription() -> pubsub_v1.types.Subscription:
+    return pubsub_v1.types.Subscription(
         topic="projects/test/topics/requests",
-        push_config=SimpleNamespace(push_endpoint="http://service/push"),
+        push_config={"push_endpoint": "http://service/push"},
         ack_deadline_seconds=ACK_DEADLINE_SECONDS,
-        retry_policy=SimpleNamespace(
-            minimum_backoff=SimpleNamespace(
-                seconds=MIN_RETRY_BACKOFF_SECONDS, nanos=0
-            ),
-            maximum_backoff=SimpleNamespace(
-                seconds=MAX_RETRY_BACKOFF_SECONDS, nanos=0
-            ),
-        ),
-        dead_letter_policy=SimpleNamespace(
-            dead_letter_topic="projects/test/topics/dead-letter",
-            max_delivery_attempts=MAX_DELIVERY_ATTEMPTS,
-        ),
+        retry_policy={
+            "minimum_backoff": {"seconds": MIN_RETRY_BACKOFF_SECONDS},
+            "maximum_backoff": {"seconds": MAX_RETRY_BACKOFF_SECONDS},
+        },
+        dead_letter_policy={
+            "dead_letter_topic": "projects/test/topics/dead-letter",
+            "max_delivery_attempts": MAX_DELIVERY_ATTEMPTS,
+        },
     )
 
 
-def ensure_existing(subscription: SimpleNamespace) -> None:
+def ensure_existing(subscription: pubsub_v1.types.Subscription) -> None:
     subscriber = Mock()
     subscriber.create_subscription.side_effect = AlreadyExists("already exists")
     subscriber.get_subscription.return_value = subscription
@@ -71,7 +67,8 @@ def test_existing_subscription_with_different_reliability_settings_is_rejected(
         subscription.ack_deadline_seconds = value
     else:
         duration_name, value_name = field.split(".")
-        setattr(getattr(subscription.retry_policy, duration_name), value_name, value)
+        retry_policy = pubsub_v1.types.Subscription.pb(subscription).retry_policy
+        setattr(getattr(retry_policy, duration_name), value_name, value)
 
     with pytest.raises(RuntimeError, match=error):
         ensure_existing(subscription)

@@ -19,6 +19,7 @@ from robe_svc_communication_email_gmail.service import (
     EmailRetrievalService,
     InvalidMessage,
     CONTRACT_VERSION,
+    EVENT_TYPE,
     REQUEST_TYPE,
     decode_push_message,
 )
@@ -92,6 +93,9 @@ def create_app(service: EmailRetrievalService | None = None) -> FastAPI:
                         "topic_id": config.request_topic_id,
                         "template_path": "/.well-known/synthetic/retrieval-request",
                         "contract_path": "/.well-known/contracts/email-retrieval-requested.v1.schema.json",
+                        "benchmark_outputs": [
+                            {"topic_id": config.event_topic_id, "event_type": EVENT_TYPE}
+                        ],
                     }
                 ],
                 "subscriptions": [
@@ -115,6 +119,7 @@ def create_app(service: EmailRetrievalService | None = None) -> FastAPI:
     @app.get("/.well-known/synthetic/retrieval-request")
     def synthetic_retrieval_request() -> dict[str, Any]:
         event_id = str(uuid4())
+        fixture_identity = str(uuid4())
         return {
             "event_id": event_id,
             "event_type": REQUEST_TYPE,
@@ -125,9 +130,9 @@ def create_app(service: EmailRetrievalService | None = None) -> FastAPI:
             "payload": {
                 "email_identity": {
                     "provider": "gmail",
-                    "source_account_id": "synthetic-account-001",
-                    "source_message_id": "gmail-fixture-001",
-                    "source_thread_id": "gmail-thread-fixture-001",
+                    "source_account_id": f"synthetic-account-{fixture_identity}",
+                    "source_message_id": f"gmail-fixture-{fixture_identity}",
+                    "source_thread_id": f"gmail-thread-fixture-{fixture_identity}",
                 }
             },
         }
