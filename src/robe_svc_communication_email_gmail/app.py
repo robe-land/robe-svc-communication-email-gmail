@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import logging
 import sys
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
@@ -10,7 +12,9 @@ from uuid import uuid4
 
 from fastapi import FastAPI
 from fastapi.responses import FileResponse, JSONResponse, Response
+from opentelemetry.trace import SpanKind
 
+from robe_svc_communication_email_gmail import telemetry
 from robe_svc_communication_email_gmail.service import (
     EmailRetrievalService,
     InvalidMessage,
@@ -22,8 +26,17 @@ from robe_svc_communication_email_gmail.service import (
 LOGGER = logging.getLogger(__name__)
 
 
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
+    telemetry.configure_tracing()
+    try:
+        yield
+    finally:
+        telemetry.shutdown_tracing()
+
+
 def create_app(service: EmailRetrievalService | None = None) -> FastAPI:
-    app = FastAPI()
+    app = FastAPI(lifespan=lifespan)
     active_service = service
     service_lock = Lock()
 
@@ -132,8 +145,22 @@ def create_app(service: EmailRetrievalService | None = None) -> FastAPI:
     @app.post("/pubsub/push")
     def receive_push(wrapper: dict[str, Any]) -> Response:
         try:
-            request = decode_push_message(wrapper)
-            event = get_service().handle(request)
+            message = wrapper.get("message")
+            attributes = message.get("attributes", {}) if isinstance(message, dict) else {}
+            context = telemetry.extract_trace_context(attributes) if isinstance(attributes, dict) else None
+            with telemetry.get_tracer(__name__).start_as_current_span(
+                "communication.email.retrieval.process",
+                context=context,
+                kind=SpanKind.CONSUMER,
+                attributes={
+                    "messaging.system": "gcp_pubsub",
+                    "messaging.operation.type": "process",
+                    "event.type": REQUEST_TYPE,
+                },
+                record_exception=False,
+            ):
+                request = decode_push_message(wrapper)
+                event = get_service().handle(request)
         except InvalidMessage as error:
             LOGGER.warning("Rejected invalid retrieval request: %s", error)
             return JSONResponse(status_code=400, content={"detail": "Invalid retrieval request."})

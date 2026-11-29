@@ -10,7 +10,9 @@ from typing import Any, Protocol
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from google.cloud import pubsub_v1
+from opentelemetry.trace import SpanKind
 
+from robe_svc_communication_email_gmail import telemetry
 from robe_svc_communication_email_gmail.config import Settings
 from robe_svc_communication_email_gmail.fixtures import get_synthetic_message
 from robe_svc_communication_email_gmail.normalization import normalize_gmail_message
@@ -211,19 +213,40 @@ class EmailRetrievalService:
         if request.email_identity.provider != "gmail":
             raise InvalidMessage("Synthetic retrieval supports only the Gmail provider.")
         try:
-            message = get_synthetic_message(request.email_identity.source_message_id)
+            with telemetry.get_tracer(__name__).start_as_current_span(
+                "email.retrieve",
+                attributes={"robe.retrieval.mode": "synthetic_fixture"},
+                record_exception=False,
+            ):
+                message = get_synthetic_message(request.email_identity.source_message_id)
         except ValueError as error:
             raise InvalidMessage(str(error)) from error
-        normalized = normalize_gmail_message(message)
+        with telemetry.get_tracer(__name__).start_as_current_span(
+            "email.normalize",
+            record_exception=False,
+        ):
+            normalized = normalize_gmail_message(message)
         event = build_retrieved_event(request, normalized)
         data = json.dumps(event, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
-        self._publisher.publish(
-            self._event_topic,
-            data,
-            event_id=event["event_id"],
-            event_type=EVENT_TYPE,
-            contract_version=CONTRACT_VERSION,
-            source=SOURCE,
-        ).result(timeout=30)
+        with telemetry.get_tracer(__name__).start_as_current_span(
+            "messaging.publish",
+            kind=SpanKind.PRODUCER,
+            attributes={
+                "messaging.system": "gcp_pubsub",
+                "messaging.destination.name": self._event_topic.rsplit("/", 1)[-1],
+                "messaging.operation.type": "publish",
+                "event.type": EVENT_TYPE,
+            },
+            record_exception=False,
+        ):
+            self._publisher.publish(
+                self._event_topic,
+                data,
+                event_id=event["event_id"],
+                event_type=EVENT_TYPE,
+                contract_version=CONTRACT_VERSION,
+                source=SOURCE,
+                **telemetry.inject_trace_context(),
+            ).result(timeout=30)
         LOGGER.info("Published email retrieval event_id=%s event_type=%s", event["event_id"], EVENT_TYPE)
         return event
