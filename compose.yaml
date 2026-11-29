@@ -12,6 +12,9 @@ services:
       DEAD_LETTER_TOPIC_ID: communication-email-retrieval-requests-dead-letter
       DEAD_LETTER_SUBSCRIPTION_ID: communication-email-gmail-retrieval-dead-letters
       PUSH_ENDPOINT: http://email-gmail:8000/pubsub/push
+      OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-}"
+      OTEL_SERVICE_NAME: robe-svc-communication-email-gmail
+      OTEL_PROPAGATORS: tracecontext
     ports:
       - "127.0.0.1:18080:8000"
     networks:

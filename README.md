@@ -71,6 +71,13 @@ redelivery timing, retry backoff, delivery-attempt counts, or dead-letter
 forwarding. The emulator's support for delivery-attempt forwarding must not
 be treated as proof of production IAM or dead-letter behavior.
 
+Optional OpenTelemetry tracing is disabled unless
+`OTEL_EXPORTER_OTLP_ENDPOINT` is configured. The service extracts W3C trace
+context from Pub/Sub message attributes and propagates it to its output event.
+Its spans cover synthetic fixture retrieval, normalization, and output
+publication. Trace export is asynchronous and is not required for application
+processing or Pub/Sub acknowledgment.
+
 ## Service contracts
 
 The service owns both JSON contracts in [`contracts/`](contracts/):
@@ -141,3 +148,7 @@ deletes only its temporary subscription. It does not publish to the
 demonstration topic or access the database. Leave the local emulator and
 service running for interactive review; stop them with their own Compose
 projects only when the environment is no longer needed.
+
+For an optional local Collector and Jaeger workflow that correlates Workbench
+message observation with service spans, follow the
+[Platform tracing guide](https://github.com/robe-land/robe-platform-event/blob/develop/docs/development/first-vertical-slice.md#optional-local-distributed-tracing).

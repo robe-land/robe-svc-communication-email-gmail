@@ -9,9 +9,13 @@ from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator, FormatChecker
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from robe_svc_communication_email_gmail.app import create_app
 from robe_svc_communication_email_gmail.normalization import normalize_gmail_message
+from robe_svc_communication_email_gmail import telemetry
 from robe_svc_communication_email_gmail.service import (
     EVENT_TYPE,
     EmailRetrievalService,
@@ -61,9 +65,14 @@ def request_event(
     return event
 
 
-def push_wrapper(event: dict[str, Any]) -> dict[str, Any]:
+def push_wrapper(
+    event: dict[str, Any], attributes: dict[str, str] | None = None,
+) -> dict[str, Any]:
     data = json.dumps(event).encode()
-    return {"message": {"data": base64.b64encode(data).decode("ascii")}}
+    message = {"data": base64.b64encode(data).decode("ascii")}
+    if attributes is not None:
+        message["attributes"] = attributes
+    return {"message": message}
 
 
 def test_normalization_prefers_plain_text_and_excludes_attachments() -> None:
@@ -183,6 +192,65 @@ def test_push_route_acknowledges_after_publication_and_rejects_invalid_input() -
     assert response.headers["X-Emitted-Event-Id"]
     assert invalid.status_code == 400
     assert len(publisher.messages) == 1
+
+
+def test_malformed_trace_context_does_not_reject_a_valid_request() -> None:
+    publisher = FakePublisher()
+    service = EmailRetrievalService(
+        publisher=publisher,
+        project_id="robe-local",
+        event_topic_id="communication-email-retrieved",
+    )
+    client = TestClient(create_app(service))
+
+    response = client.post(
+        "/pubsub/push",
+        json=push_wrapper(request_event(), {"traceparent": "malformed"}),
+    )
+
+    assert response.status_code == 204
+    assert len(publisher.messages) == 1
+
+
+def test_trace_context_covers_processing_and_is_not_mixed_with_event_identity(monkeypatch) -> None:
+    publisher = FakePublisher()
+    service = EmailRetrievalService(
+        publisher=publisher,
+        project_id="robe-local",
+        event_topic_id="communication-email-retrieved",
+    )
+    provider = TracerProvider()
+    exporter = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(telemetry, "get_tracer", provider.get_tracer)
+    client = TestClient(create_app(service))
+
+    with provider.get_tracer("test").start_as_current_span("workbench.publish") as parent:
+        carrier = telemetry.inject_trace_context()
+        response = client.post(
+            "/pubsub/push",
+            json=push_wrapper(request_event(), carrier),
+        )
+
+    assert response.status_code == 204
+    spans = exporter.get_finished_spans()
+    assert {
+        "communication.email.retrieval.process",
+        "email.retrieve",
+        "email.normalize",
+        "messaging.publish",
+    } <= {span.name for span in spans}
+    assert all(span.context.trace_id == parent.context.trace_id for span in spans)
+    assert all(span.end_time >= span.start_time for span in spans)
+    output_attributes = publisher.messages[0][2]
+    assert output_attributes["traceparent"].split("-")[1] == f"{parent.context.trace_id:032x}"
+    assert "traceparent" not in json.loads(publisher.messages[0][1])
+
+    exported = repr([(span.name, span.attributes) for span in spans])
+    assert "This is a synthetic email body." not in exported
+    assert "synthetic-account-001" not in exported
+    assert "gmail-fixture-001" not in exported
+    provider.shutdown()
 
 
 def test_workbench_descriptor_exposes_declared_identity_health_and_messaging(monkeypatch) -> None:
