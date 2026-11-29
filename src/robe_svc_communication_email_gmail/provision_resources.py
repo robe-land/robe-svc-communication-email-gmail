@@ -64,7 +64,7 @@ def _ensure_request_subscription(
         raise RuntimeError(
             f"Existing subscription {subscription} has a different acknowledgment deadline."
         )
-    retry_policy = existing.retry_policy
+    retry_policy = pubsub_v1.types.Subscription.pb(existing).retry_policy
     if not _duration_matches(
         getattr(retry_policy, "minimum_backoff", None), MIN_RETRY_BACKOFF_SECONDS
     ):

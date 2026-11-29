@@ -50,8 +50,11 @@ subscription relationships are declarations, not confirmation of live
 resources; the Workbench discovers emulator resources and checks `/healthz`
 separately. The health endpoint establishes HTTP liveness only.
 Its optional synthetic template advertises the retrieval-request topic,
-returns a fresh request with synthetic fixture identifiers, and exposes the
-service-owned input schema from the installed contract. The Workbench may
+returns a fresh request with unique synthetic account, message, and thread
+identifiers, and exposes the service-owned input schema from the installed
+contract. It also declares the retrieved-email output topic and event type
+for benchmark correlation. Each generated message identity resolves to the same fixed synthetic
+fixture content. The Workbench may
 validate and explicitly publish that request to the local emulator; neither
 discovery nor template retrieval publishes a message. Broker acceptance
 does not prove that the retrieval service processed it.

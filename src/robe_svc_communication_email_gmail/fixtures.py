@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import base64
+from copy import deepcopy
 from typing import Any
+from uuid import UUID
 
 
 def _encoded_body(value: str) -> str:
@@ -27,7 +29,19 @@ SYNTHETIC_MESSAGES: dict[str, dict[str, Any]] = {
 
 
 def get_synthetic_message(message_id: str) -> dict[str, Any]:
-    try:
-        return SYNTHETIC_MESSAGES[message_id]
-    except KeyError as error:
-        raise ValueError("The requested synthetic message does not exist.") from error
+    fixture = SYNTHETIC_MESSAGES.get(message_id)
+    if fixture is not None:
+        return fixture
+
+    prefix = "gmail-fixture-"
+    if message_id.startswith(prefix):
+        identity = message_id.removeprefix(prefix)
+        try:
+            if str(UUID(identity)) == identity:
+                fixture = deepcopy(SYNTHETIC_MESSAGES["gmail-fixture-001"])
+                fixture["id"] = message_id
+                return fixture
+        except ValueError:
+            pass
+
+    raise ValueError("The requested synthetic message does not exist.")

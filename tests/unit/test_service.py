@@ -14,6 +14,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from robe_svc_communication_email_gmail.app import create_app
+from robe_svc_communication_email_gmail.fixtures import get_synthetic_message
 from robe_svc_communication_email_gmail.normalization import normalize_gmail_message
 from robe_svc_communication_email_gmail import telemetry
 from robe_svc_communication_email_gmail.service import (
@@ -274,6 +275,10 @@ def test_workbench_descriptor_exposes_declared_identity_health_and_messaging(mon
     assert data["health"] == {"path": "/healthz"}
     assert data["messaging"]["project_id"] == "robe-local"
     assert data["messaging"]["synthetic_templates"][0]["topic_id"] == "communication-email-retrieval-requests"
+    assert data["messaging"]["synthetic_templates"][0]["benchmark_outputs"] == [{
+        "topic_id": "communication-email-retrieved",
+        "event_type": "communication.email.retrieved",
+    }]
     assert {topic["role"] for topic in data["messaging"]["topics"]} == {
         "consumes",
         "publishes",
@@ -311,7 +316,29 @@ def test_synthetic_template_uses_fresh_identity_and_authoritative_contract() -> 
     validator.validate(second)
     assert first["event_id"] != second["event_id"]
     assert first["correlation_id"] == first["event_id"]
+    first_identity = first["payload"]["email_identity"]
+    second_identity = second["payload"]["email_identity"]
+    assert first_identity["source_account_id"] != second_identity["source_account_id"]
+    assert first_identity["source_message_id"] != second_identity["source_message_id"]
+    assert first_identity["source_thread_id"] != second_identity["source_thread_id"]
+    first_fixture = get_synthetic_message(first_identity["source_message_id"])
+    second_fixture = get_synthetic_message(second_identity["source_message_id"])
+    assert first_fixture["id"] == first_identity["source_message_id"]
+    assert second_fixture["id"] == second_identity["source_message_id"]
+    assert first_fixture["payload"] == second_fixture["payload"]
     assert validate_request(first).event_id == first["event_id"]
+    publisher = FakePublisher()
+    service = EmailRetrievalService(
+        publisher=publisher,
+        project_id="robe-local",
+        event_topic_id="communication-email-retrieved",
+    )
+    first_output = service.handle(validate_request(first))
+    second_output = service.handle(validate_request(second))
+    assert first_output["event_id"] != second_output["event_id"]
+    assert first_output["causation_id"] == first["event_id"]
+    assert second_output["causation_id"] == second["event_id"]
+    assert first_output["correlation_id"] != second_output["correlation_id"]
     first["payload"]["email_identity"]["source_message_id"] = " "
     assert not validator.is_valid(first)
 
