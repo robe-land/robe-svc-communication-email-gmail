@@ -5,9 +5,9 @@ services:
     build: .
     environment: &service-environment
       PUBSUB_EMULATOR_HOST: pubsub:8085
-      PUBSUB_PROJECT_ID: robe-local
+      PUBSUB_PROJECT_ID: robe-gmail-private
       REQUEST_TOPIC_ID: communication-email-retrieval-requests
-      EVENT_TOPIC_ID: communication-email-retrieved
+      EVENT_TOPIC_ID: communication-email-retrieved-v2
       REQUEST_SUBSCRIPTION_ID: communication-email-gmail-retrieval-requests
       DEAD_LETTER_TOPIC_ID: communication-email-retrieval-requests-dead-letter
       DEAD_LETTER_SUBSCRIPTION_ID: communication-email-gmail-retrieval-dead-letters
@@ -17,9 +17,9 @@ services:
       OTEL_PROPAGATORS: tracecontext
     ports:
       - "127.0.0.1:18080:8000"
-    networks:
-      - default
-      - event-platform-dev
+    depends_on:
+      pubsub:
+        condition: service_healthy
     healthcheck:
       test:
         - CMD
@@ -37,13 +37,54 @@ services:
     depends_on:
       email-gmail:
         condition: service_healthy
-    networks:
-      - default
-      - event-platform-dev
     restart: "no"
 
+  pubsub:
+    image: gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators
+    command:
+      - gcloud
+      - beta
+      - emulators
+      - pubsub
+      - start
+      - --project=robe-gmail-private
+      - --host-port=0.0.0.0:8085
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/8085'"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+
+  pubsub-socket-proxy:
+    profiles: ["live"]
+    build: .
+    command:
+      - python
+      - -m
+      - robe_svc_communication_email_gmail.pubsub_socket_proxy
+    environment:
+      PUBSUB_SOCKET_PATH: /run/user/robe-email-gmail-pubsub.sock
+      PUBSUB_UPSTREAM_HOST: pubsub
+      PUBSUB_UPSTREAM_PORT: "8085"
+    user: "${EMAIL_GMAIL_HOST_UID:-1000}:${EMAIL_GMAIL_HOST_GID:-1000}"
+    volumes:
+      - "${XDG_RUNTIME_DIR:-/run/user/1000}/robe-email-gmail:/run/user:rw,Z"
+    depends_on:
+      pubsub:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import socket; s=socket.socket(socket.AF_UNIX); s.connect('/run/user/robe-email-gmail-pubsub.sock'); s.close()"
+      interval: 2s
+      timeout: 2s
+      retries: 20
+    networks:
+      - default
+
 networks:
-  default: {}
-  event-platform-dev:
+  default:
+    name: robe-email-private
     external: true
-    name: robe-event-platform-dev

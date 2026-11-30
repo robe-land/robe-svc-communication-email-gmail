@@ -18,8 +18,8 @@ from robe_svc_communication_email_gmail import telemetry
 from robe_svc_communication_email_gmail.service import (
     EmailRetrievalService,
     InvalidMessage,
-    CONTRACT_VERSION,
     EVENT_TYPE,
+    REQUEST_CONTRACT_VERSION,
     REQUEST_TYPE,
     decode_push_message,
 )
@@ -123,7 +123,7 @@ def create_app(service: EmailRetrievalService | None = None) -> FastAPI:
         return {
             "event_id": event_id,
             "event_type": REQUEST_TYPE,
-            "contract_version": CONTRACT_VERSION,
+            "contract_version": REQUEST_CONTRACT_VERSION,
             "occurred_at": datetime.now(timezone.utc).isoformat(),
             "source": "local-workbench",
             "correlation_id": event_id,
@@ -147,6 +147,16 @@ def create_app(service: EmailRetrievalService | None = None) -> FastAPI:
             raise RuntimeError("The installed retrieval-request contract is unavailable.")
         return FileResponse(path, media_type="application/schema+json")
 
+    @app.get("/.well-known/contracts/email-retrieved.v2.schema.json")
+    def retrieved_email_contract() -> FileResponse:
+        name = "email-retrieved.v2.schema.json"
+        installed = Path(sys.prefix) / "share" / "robe-svc-communication-email-gmail" / "contracts" / name
+        source = Path(__file__).resolve().parents[2] / "contracts" / name
+        path = installed if installed.is_file() else source
+        if not path.is_file():
+            raise RuntimeError("The installed retrieved-email v2 contract is unavailable.")
+        return FileResponse(path, media_type="application/schema+json")
+
     @app.post("/pubsub/push")
     def receive_push(wrapper: dict[str, Any]) -> Response:
         try:
@@ -167,7 +177,10 @@ def create_app(service: EmailRetrievalService | None = None) -> FastAPI:
                 request = decode_push_message(wrapper)
                 event = get_service().handle(request)
         except InvalidMessage as error:
-            LOGGER.warning("Rejected invalid retrieval request: %s", error)
+            LOGGER.warning(
+                "Rejected invalid retrieval request error_type=%s",
+                type(error).__name__,
+            )
             return JSONResponse(status_code=400, content={"detail": "Invalid retrieval request."})
         LOGGER.info("Acknowledged retrieval request event_id=%s", request.event_id)
         return Response(status_code=204, headers={"X-Emitted-Event-Id": event["event_id"]})

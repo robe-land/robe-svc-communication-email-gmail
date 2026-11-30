@@ -9,12 +9,20 @@ description = "Synthetic-first email retrieval service using Google Pub/Sub"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115,<1",
+    "google-api-python-client>=2.150,<3",
+    "google-auth-httplib2>=0.2,<1",
+    "google-auth-oauthlib>=1.2,<2",
     "google-cloud-pubsub>=2.30,<3",
+    "httplib2>=0.22,<1",
+    "keyring>=25,<26",
     "opentelemetry-api>=1.30,<2",
     "opentelemetry-exporter-otlp-proto-http>=1.30,<2",
     "opentelemetry-sdk>=1.30,<2",
     "uvicorn>=0.30,<1",
 ]
+
+[project.scripts]
+robe-email-gmail = "robe_svc_communication_email_gmail.cli:main"
 
 [project.optional-dependencies]
 test = [
@@ -32,4 +40,8 @@ markers = [
 where = ["src"]
 
 [tool.setuptools.data-files]
-"share/robe-svc-communication-email-gmail/contracts" = ["contracts/email-retrieval-requested.v1.schema.json"]
+"share/robe-svc-communication-email-gmail/contracts" = [
+    "contracts/email-retrieval-requested.v1.schema.json",
+    "contracts/email-retrieved.v1.schema.json",
+    "contracts/email-retrieved.v2.schema.json",
+]
