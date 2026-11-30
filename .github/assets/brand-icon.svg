@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-labelledby="title description">
+  <title id="title">Gmail retrieval</title>
+  <desc id="description">An email envelope with a retrieval arrow.</desc>
+  <rect width="256" height="256" rx="40" fill="#F8FAFC"/>
+  <g fill="none" stroke="#0F172A" stroke-linecap="round" stroke-linejoin="round" stroke-width="10">
+    <rect x="34" y="92" width="162" height="112" rx="16"/>
+    <path d="m42 102 73 58 73-58"/>
+    <path d="M174 62v34h-34m34 0c-13-20-30-31-54-31" stroke="#0D9488"/>
+  </g>
+</svg>
