@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="560" viewBox="0 0 1600 560" role="img" aria-labelledby="title description">
+  <title id="title">Gmail Retrieval Service - Shared Services</title>
+  <desc id="description">Robe Land Ferris wheel, shared services category, and an email retrieval motif.</desc>
+  <rect width="1600" height="560" fill="#0F172A"/>
+  <g transform="translate(24 16) scale(.8)">
+    <g fill="none" stroke="#64748B" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M256 218 256 86M256 218 349.3 124.7M256 218 388 218M256 218 349.3 311.3M256 218 256 350M256 218 162.7 311.3M256 218 124 218M256 218 162.7 124.7" stroke-width="7"/>
+      <circle cx="256" cy="218" r="132" stroke-width="9"/>
+      <path d="M239 232 164 435M273 232 348 435M138 435h236" stroke-width="10"/>
+    </g>
+    <g fill="none" stroke="#64748B" stroke-linecap="round" stroke-width="4">
+      <path d="M256 86v12m93.3 26.7-8.5 8.5M388 218h-12m-26.7 93.3-8.5-8.5M256 350v12m-93.3-50.7 8.5-8.5M124 218h12m26.7-93.3 8.5 8.5"/>
+    </g>
+    <g stroke="#F8FAFC" stroke-width="2">
+      <g fill="#6366F1">
+        <rect x="244" y="98" width="24" height="22" rx="5"/>
+        <rect x="244" y="362" width="24" height="22" rx="5"/>
+      </g>
+      <g fill="#0D9488">
+        <rect x="337" y="137" width="24" height="22" rx="5"/>
+        <rect x="151" y="323" width="24" height="22" rx="5"/>
+      </g>
+      <g fill="#D97706">
+        <rect x="376" y="230" width="24" height="22" rx="5"/>
+        <rect x="112" y="230" width="24" height="22" rx="5"/>
+      </g>
+      <g fill="#64748B">
+        <rect x="337" y="323" width="24" height="22" rx="5"/>
+        <rect x="151" y="137" width="24" height="22" rx="5"/>
+      </g>
+    </g>
+    <circle cx="256" cy="218" r="17" fill="#F8FAFC" stroke="#64748B" stroke-width="5"/>
+  </g>
+  <path d="M480 72v416" stroke="#0D9488" stroke-width="2"/>
+  <path d="M548 124v28" stroke="#0D9488" stroke-width="6" stroke-linecap="round"/>
+  <g font-family="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif">
+    <text x="574" y="148" fill="#F8FAFC" font-size="21" font-weight="700" letter-spacing="4">ROBE LAND / SHARED SERVICES</text>
+    <text x="574" y="250" fill="#F8FAFC" font-size="58" font-weight="750">Gmail Retrieval</text>
+    <text x="578" y="316" fill="#CBD5E1" font-size="21">Synthetic-first retrieval publishes normalized email events.</text>
+    <text x="578" y="418" fill="#D97706" font-size="18" font-weight="700" letter-spacing="4">OPEN SOURCE ENGINEERING</text>
+  </g>
+  <circle cx="1458" cy="280" r="122" fill="none" stroke="#0D9488" stroke-width="2" opacity=".55"/>
+  <g fill="none" stroke="#F8FAFC" stroke-linecap="round" stroke-linejoin="round" stroke-width="9">
+    <rect x="1378" y="233" width="160" height="112" rx="15"/>
+    <path d="m1387 245 71 56 71-56"/>
+    <path d="M1499 203v-25m0 0-15 15m15-15 15 15" stroke="#0D9488"/>
+    <path d="M1499 179c-24 0-40 13-48 34" stroke="#0D9488"/>
+  </g>
+</svg>

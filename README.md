@@ -1,11 +1,23 @@
 # Robe Service: Communication Email Gmail
 
+<p align="center">
+  <img src=".github/assets/brand-banner.svg" alt="Gmail retrieval service - shared service for synthetic-first email retrieval and normalized events" width="100%" />
+</p>
+
+<p align="center">
+  <img src=".github/assets/brand-icon.svg" alt="" width="34" height="34" />
+  <strong>Shared Services</strong>
+</p>
+
 [![License](https://img.shields.io/github/license/robe-land/robe-svc-communication-email-gmail)](LICENSE)
 [![CI](https://github.com/robe-land/robe-svc-communication-email-gmail/actions/workflows/ci.yml/badge.svg)](https://github.com/robe-land/robe-svc-communication-email-gmail/actions/workflows/ci.yml)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-blue)](pyproject.toml)
 [![Top language](https://img.shields.io/github/languages/top/robe-land/robe-svc-communication-email-gmail)](https://github.com/robe-land/robe-svc-communication-email-gmail)
 [![Language count](https://img.shields.io/github/languages/count/robe-land/robe-svc-communication-email-gmail)](https://github.com/robe-land/robe-svc-communication-email-gmail)
 [![Last commit](https://img.shields.io/github/last-commit/robe-land/robe-svc-communication-email-gmail)](https://github.com/robe-land/robe-svc-communication-email-gmail/commits/develop)
+[![FastAPI](https://img.shields.io/badge/FastAPI-API%20service-0D9488)](pyproject.toml)
+[![Gmail API](https://img.shields.io/badge/Gmail-API-0D9488)](pyproject.toml)
+[![Pub/Sub](https://img.shields.io/badge/Pub%2FSub-Google%20Cloud-0D9488)](pyproject.toml)
 
 This independently deployable service receives synthetic email retrieval
 requests and publishes normalized email retrieval events. A separate,
@@ -19,6 +31,10 @@ project. The synthetic service container never receives Gmail credentials.
 > materials retain their applicable licenses and copyright notices; see
 > the notices accompanying those materials and the repository's
 > third-party attribution index, where applicable.
+
+**Explore:** [Implementation](src/) · [Contracts](contracts/) · [Tests](tests/) · [Service ownership](#repository-composition-and-ownership) · [Synthetic round trip](#local-synthetic-round-trip) · [Manual Gmail retrieval](#manual-personal-gmail-retrieval)
+
+**Related repositories:** [Event platform](https://github.com/robe-land/robe-platform-event) · [Email persistence service](https://github.com/robe-land/robe-svc-communication-email-persistence) · [Branding guide](https://github.com/robe-land/.github/tree/main/branding)
 
 ## Development
 
