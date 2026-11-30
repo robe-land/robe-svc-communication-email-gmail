@@ -4,6 +4,7 @@ import base64
 import binascii
 import re
 from datetime import UTC, datetime
+from email.header import decode_header, make_header
 from email.message import Message
 from email.utils import parseaddr, parsedate_to_datetime
 from html.parser import HTMLParser
@@ -85,6 +86,16 @@ def _header_value(headers: list[dict[str, str]], name: str, warnings: set[str]) 
         warnings.add(f"duplicate_{name.replace('-', '_')}_header")
         return None
     return values[0] if values else None
+
+
+def _decode_mime_header(value: str | None, warnings: set[str]) -> str | None:
+    if value is None:
+        return None
+    try:
+        return str(make_header(decode_header(value)))
+    except (LookupError, UnicodeError, ValueError):
+        warnings.add("invalid_encoded_header")
+        return value
 
 
 def _sender(value: str | None, warnings: set[str]) -> dict[str, str | None]:
@@ -240,8 +251,8 @@ def normalize_gmail_message(message: Any) -> dict[str, Any]:
         if message.get("threadId") is not None:
             warnings.add("invalid_thread_id")
         thread_id = None
-    sender = _sender(_header_value(headers, "from", warnings), warnings)
-    subject = _header_value(headers, "subject", warnings)
+    sender = _sender(_decode_mime_header(_header_value(headers, "from", warnings), warnings), warnings)
+    subject = _decode_mime_header(_header_value(headers, "subject", warnings), warnings)
     received_at = _received_at(message, headers, warnings)
     body = _body_from_part(payload, warnings)
     return {

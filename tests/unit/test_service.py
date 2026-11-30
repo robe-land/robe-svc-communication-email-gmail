@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator, FormatChecker
 from opentelemetry.sdk.trace import TracerProvider
@@ -15,11 +16,16 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 
 from robe_svc_communication_email_gmail.app import create_app
 from robe_svc_communication_email_gmail.fixtures import get_synthetic_message
+from robe_svc_communication_email_gmail.gmail_api import GmailApiResponseTooLarge
 from robe_svc_communication_email_gmail.normalization import normalize_gmail_message
 from robe_svc_communication_email_gmail import telemetry
+from robe_svc_communication_email_gmail import service as service_module
 from robe_svc_communication_email_gmail.service import (
     EVENT_TYPE,
+    EmailIdentity,
     EmailRetrievalService,
+    InvalidMessage,
+    RetrievalRequest,
     build_retrieved_event,
     decode_push_message,
     validate_request,
@@ -130,7 +136,24 @@ def test_normalization_strips_html_active_content_and_reports_external_body() ->
     assert "do not include" not in normalized["body"]
 
 
-def test_redelivered_request_produces_identical_event_content_and_identity() -> None:
+def test_normalization_decodes_mime_encoded_sender_and_subject_headers() -> None:
+    normalized = normalize_gmail_message(
+        {
+            "id": "gmail-fixture-encoded-header",
+            "payload": {
+                "headers": [
+                    {"name": "From", "value": "=?UTF-8?Q?Robe_Example?= <sender@example.test>"},
+                    {"name": "Subject", "value": "=?UTF-8?B?SW50ZXJ2aWV3?="},
+                ],
+            },
+        }
+    )
+
+    assert normalized["sender"] == {"name": "Robe Example", "address": "sender@example.test"}
+    assert normalized["subject"] == "Interview"
+
+
+def test_repeated_retrievals_get_fresh_event_identity_for_same_email() -> None:
     publisher = FakePublisher()
     service = EmailRetrievalService(
         publisher=publisher,
@@ -142,9 +165,11 @@ def test_redelivered_request_produces_identical_event_content_and_identity() -> 
     first = service.handle(request)
     second = service.handle(request)
 
-    assert first == second
+    assert first["event_id"] != second["event_id"]
     assert UUID(first["event_id"])
     assert first["event_type"] == EVENT_TYPE
+    assert first["contract_version"] == "2"
+    assert first["payload"] == second["payload"]
     assert first["payload"]["email_identity"] == {
         "provider": "gmail",
         "source_account_id": "synthetic-account-001",
@@ -153,7 +178,7 @@ def test_redelivered_request_produces_identical_event_content_and_identity() -> 
     }
     assert first["payload"]["body_text"] == "This is a synthetic email body."
     assert "message_id" not in first["payload"]
-    assert publisher.messages[0][1] == publisher.messages[1][1]
+    assert publisher.messages[0][1] != publisher.messages[1][1]
     assert publisher.messages[0][0] == "projects/robe-local/topics/communication-email-retrieved"
 
 
@@ -351,11 +376,16 @@ def test_retrieved_event_has_stable_envelope_and_normalized_fields() -> None:
             "payload": {"headers": [], "mimeType": "text/plain", "body": {"data": ""}},
         }
     )
-    event = build_retrieved_event(request, normalized)
+    event = build_retrieved_event(
+        request, normalized, occurred_at="2026-03-08T12:00:00Z"
+    )
 
     assert event["causation_id"] == request.event_id
     assert event["correlation_id"] == request.event_id
-    assert event["occurred_at"] == request.occurred_at
+    assert event["occurred_at"] == "2026-03-08T12:00:00Z"
+    assert event["contract_version"] == "2"
+    assert event["payload"]["body_complete"] is True
+    assert event["payload"]["partial_reason"] is None
     assert event["source"] == "robe-svc-communication-email-gmail"
     assert event["payload"]["email_identity"] == request.email_identity.as_payload()
 
@@ -406,13 +436,176 @@ def test_source_thread_identity_is_optional() -> None:
         }
     )
 
-    event = build_retrieved_event(request, normalized)
+    event = build_retrieved_event(
+        request, normalized, occurred_at="2026-03-08T12:00:00Z"
+    )
 
     assert event["payload"]["email_identity"] == {
         "provider": "gmail",
         "source_account_id": "synthetic-account-001",
         "source_message_id": "gmail-fixture-001",
     }
+
+
+def test_retrieved_event_rejects_mismatched_live_thread_identity() -> None:
+    request = decode_push_message(push_wrapper(request_event()))
+    normalized = normalize_gmail_message(
+        {
+            "id": "gmail-fixture-001",
+            "threadId": "unexpected-thread",
+            "payload": {"headers": [], "mimeType": "text/plain", "body": {"data": ""}},
+        }
+    )
+
+    with pytest.raises(InvalidMessage, match="thread identity"):
+        build_retrieved_event(
+            request, normalized, occurred_at="2026-03-08T12:00:00Z"
+        )
+
+
+def test_body_limit_is_reported_with_a_bounded_partial_prefix(monkeypatch) -> None:
+    monkeypatch.setattr(service_module, "MAX_BODY_BYTES", 5)
+    publisher = FakePublisher()
+    request = decode_push_message(push_wrapper(request_event()))
+    service = EmailRetrievalService(
+        publisher=publisher,
+        project_id="robe-gmail-private",
+        event_topic_id="communication-email-retrieved-v2",
+    )
+
+    event = service.handle(request)
+
+    assert event["payload"]["body_text"] == "This "
+    assert event["payload"]["body_complete"] is False
+    assert event["payload"]["partial_reason"] == "body_limit"
+    assert "body_limit" in event["payload"]["normalization_warnings"]
+
+
+def test_provider_response_guard_emits_identifiable_partial_event(monkeypatch) -> None:
+    monkeypatch.setattr(service_module, "MAX_PROVIDER_RESPONSE_BYTES", 256)
+    publisher = FakePublisher()
+    request = decode_push_message(push_wrapper(request_event()))
+    oversized_message = get_synthetic_message("gmail-fixture-001")
+    oversized_message["large_provider_field"] = "x" * 512
+    service = EmailRetrievalService(
+        publisher=publisher,
+        project_id="robe-gmail-private",
+        event_topic_id="communication-email-retrieved-v2",
+        message_retriever=lambda _: oversized_message,
+        retrieval_mode="gmail_api",
+    )
+
+    event = service.handle(request)
+
+    assert event["payload"]["body_text"] == ""
+    assert event["payload"]["body_complete"] is False
+    assert event["payload"]["partial_reason"] == "provider_response_limit"
+
+
+def test_http_response_limit_emits_partial_result_without_response_body() -> None:
+    publisher = FakePublisher()
+    request = decode_push_message(push_wrapper(request_event()))
+
+    def too_large_response(_request):
+        raise GmailApiResponseTooLarge()
+
+    service = EmailRetrievalService(
+        publisher=publisher,
+        project_id="robe-gmail-private",
+        event_topic_id="communication-email-retrieved-v2",
+        message_retriever=too_large_response,
+        retrieval_mode="gmail_api",
+    )
+
+    event = service.handle(request)
+
+    assert event["payload"]["body_text"] == ""
+    assert event["payload"]["body_complete"] is False
+    assert event["payload"]["partial_reason"] == "provider_response_limit"
+
+
+def test_live_gmail_uses_shared_normalization_and_event_contract(monkeypatch, caplog) -> None:
+    source_message_id = "actual_message_001"
+    source_thread_id = "actual_thread_001"
+    source_account_id = "opaque-account-id"
+    private_body = "Sensitive live Gmail body."
+    raw_message = {
+        "id": source_message_id,
+        "threadId": source_thread_id,
+        "internalDate": "1772971200000",
+        "payload": {
+            "mimeType": "text/plain",
+            "headers": [
+                {"name": "From", "value": "Private Sender <private@example.test>"},
+                {"name": "Subject", "value": "Private subject"},
+            ],
+            "body": {"data": base64.urlsafe_b64encode(private_body.encode()).decode().rstrip("=")},
+        },
+    }
+    publisher = FakePublisher()
+    request = RetrievalRequest(
+        event_id="6d979cf0-5ef5-4db4-b06c-99b8d7ce80a4",
+        occurred_at="2020-01-01T00:00:00Z",
+        source="local-gmail-retrieval-cli",
+        email_identity=EmailIdentity(
+            provider="gmail",
+            source_account_id=source_account_id,
+            source_message_id=source_message_id,
+            source_thread_id=source_thread_id,
+        ),
+        correlation_id="8d979cf0-5ef5-4db4-b06c-99b8d7ce80a4",
+    )
+    provider = TracerProvider()
+    exporter = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(telemetry, "get_tracer", provider.get_tracer)
+    service = EmailRetrievalService(
+        publisher=publisher,
+        project_id="robe-gmail-private",
+        event_topic_id="communication-email-retrieved-v2",
+        message_retriever=lambda received_request: (
+            raw_message
+            if received_request.email_identity.source_message_id == source_message_id
+            else None
+        ),
+        retrieval_mode="gmail_api",
+    )
+
+    event = service.handle(request)
+
+    assert event["occurred_at"] != request.occurred_at
+    assert event["payload"]["received_at"] == "2026-03-08T12:00:00Z"
+    assert event["payload"]["email_identity"] == {
+        "provider": "gmail",
+        "source_account_id": source_account_id,
+        "source_message_id": source_message_id,
+        "source_thread_id": source_thread_id,
+    }
+    assert event["payload"]["body_text"] == private_body
+    assert event["payload"]["body_complete"] is True
+    assert event["payload"]["partial_reason"] is None
+    assert publisher.messages[0][0] == (
+        "projects/robe-gmail-private/topics/communication-email-retrieved-v2"
+    )
+
+    schema = json.loads(
+        (Path(__file__).parents[2] / "contracts/email-retrieved.v2.schema.json").read_text()
+    )
+    Draft202012Validator(schema, format_checker=FormatChecker()).validate(event)
+
+    exported_telemetry = repr([(span.name, span.attributes) for span in exporter.get_finished_spans()])
+    for private_value in (
+        source_message_id,
+        source_thread_id,
+        source_account_id,
+        private_body,
+        "Private subject",
+        "private@example.test",
+    ):
+        assert private_value not in exported_telemetry
+        assert private_value not in caplog.text
+    assert any(span.attributes.get("robe.retrieval.mode") == "gmail_api" for span in exporter.get_finished_spans())
+    provider.shutdown()
 
 
 def test_non_gmail_provider_is_rejected_without_publishing() -> None:
