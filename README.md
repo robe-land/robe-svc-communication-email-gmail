@@ -7,10 +7,11 @@
 [![Language count](https://img.shields.io/github/languages/count/robe-land/robe-svc-communication-email-gmail)](https://github.com/robe-land/robe-svc-communication-email-gmail)
 [![Last commit](https://img.shields.io/github/last-commit/robe-land/robe-svc-communication-email-gmail)](https://github.com/robe-land/robe-svc-communication-email-gmail/commits/develop)
 
-This independently deployable service receives email retrieval requests and
-publishes normalized email retrieval events. Its first implementation
-increment uses synthetic Gmail-shaped fixtures and the local Pub/Sub
-emulator; it does not access Gmail or require OAuth.
+This independently deployable service receives synthetic email retrieval
+requests and publishes normalized email retrieval events. A separate,
+manually invoked host CLI can also retrieve a bounded set of real Gmail inbox
+messages with read-only OAuth and publish them to an isolated local emulator
+project. The synthetic service container never receives Gmail credentials.
 
 > Maintained by [Robe Land](https://github.com/robe-land).
 >
@@ -155,3 +156,111 @@ projects only when the environment is no longer needed.
 For an optional local Collector and Jaeger workflow that correlates Workbench
 message observation with service spans, follow the
 [Platform tracing guide](https://github.com/robe-land/robe-platform-event/blob/develop/docs/development/first-vertical-slice.md#optional-local-distributed-tracing).
+
+## Manual personal Gmail retrieval
+
+Live retrieval is an explicit host-side CLI operation, separate from the
+synthetic Workbench workflow. It lists at most 25 messages from the Gmail
+`INBOX` label (default 5), reads only the first list page, and gets each
+selected message in Gmail `full` format. Retrieval is sequential. It never
+sends, modifies, labels, archives, or deletes mail; it does not fetch external
+attachment bodies, paginate, schedule work, or persist email in an application
+database.
+
+The CLI stores its OAuth credentials and opaque local account identifier in
+the host operating-system keyring. It fails closed if a usable keyring backend
+is unavailable; it does not fall back to a plaintext token file. OAuth uses a
+desktop client, a loopback callback, PKCE, and only the
+`https://www.googleapis.com/auth/gmail.readonly` scope. OAuth client JSON and
+tokens must remain outside the repository. The live path runs on the host so
+no Gmail credentials need to be mounted into Docker.
+
+### Google Cloud OAuth configuration
+
+1. Create or select a Google Cloud project for this local OAuth client. In
+   **APIs & Services > Library**, enable **Gmail API**. This does not deploy
+   cloud infrastructure; `robe-gmail-private` below is only a local emulator
+   project ID.
+2. Configure **Google Auth Platform** with an accurate app name and support
+   email ([OAuth consent setup](https://developers.google.com/workspace/guides/configure-oauth-consent)).
+   For a personal Gmail account, select **External**, keep the app in
+   **Testing**, and add the intended account as a test user. **Internal** is
+   only for accounts in a managed Google Workspace organization.
+3. Add only
+   `https://www.googleapis.com/auth/gmail.readonly` under **Data Access**.
+   Google classifies this as a restricted scope because it allows reading
+   message contents ([scope reference](https://developers.google.com/identity/protocols/oauth2/scopes)).
+   `gmail.metadata` is insufficient for message bodies.
+4. Create an OAuth client with application type **Desktop app** and download
+   its JSON configuration to a user-owned location outside this checkout,
+   for example
+   `~/.config/robe/email-gmail/desktop-client.json`. Do not commit or paste
+   this file, tokens, authorization codes, or live message data.
+5. In External/Testing mode, Google documents that refresh-token lifetime is
+   limited to seven days when requesting scopes beyond basic profile scopes.
+   Reauthorization may therefore be needed. Public or distributed use needs
+   a separate review of Google restricted-scope verification and any
+   applicable [security-assessment requirements](https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification).
+
+### Authorize and retrieve
+
+Install the service and test dependencies in the host virtual environment:
+
+```sh
+pip install -e '.[test]'
+```
+
+Authorize interactively. The command opens Google consent in the browser,
+binds a loopback callback, and saves the credential only in the OS keyring:
+
+```sh
+.venv/bin/robe-email-gmail authorize \
+  --client-secrets "$HOME/.config/robe/email-gmail/desktop-client.json"
+```
+
+Start only the local Platform Pub/Sub emulator, from the Platform checkout:
+
+```sh
+docker compose up -d pubsub
+```
+
+Then run a manual bounded retrieval from this repository. Fish users can set
+the emulator endpoint for the command session as shown:
+
+```fish
+set -lx PUBSUB_EMULATOR_HOST 127.0.0.1:8085
+.venv/bin/robe-email-gmail retrieve-inbox --limit 5
+```
+
+The `--limit` range is 1–25; the default is 5. The command reports only
+counts, a run identifier, the local project/topic, and sanitized failure
+codes. It does not print message IDs, headers, subjects, addresses, bodies,
+or raw Google API errors. A successful publish means the emulator accepted
+the event, not that a downstream consumer processed it.
+
+Live events are published under `projects/robe-gmail-private`, separate from
+the synthetic `projects/robe-local` project. This is logical isolation in
+the local emulator, **not an authenticated security boundary**; other local
+clients may access either project. The Workbench queries only its configured
+`robe-local` project, so its resource discovery omits the live project and
+its supported observation and synthetic-publication interfaces reject live
+project topics. This behavior is covered by Platform unit tests. Do not
+reconfigure the Workbench to use the live project or treat the project ID as
+access control.
+
+Live retrieval, normalization, and publication spans contain only
+operational attributes; do not enable automatic HTTP body/header capture.
+The normalized email event itself contains sensitive content and is never
+sent to the synthetic Workbench topic. The body remains untrusted text and
+must be escaped by downstream display contexts.
+
+To revoke access and remove the local keyring entry:
+
+```sh
+.venv/bin/robe-email-gmail revoke
+```
+
+If local keyring cleanup fails, the command reports that Google revocation
+succeeded but local cleanup did not; remove the remaining entry through the
+OS keyring manager. Google account access can also be reviewed at
+[Google Account connections](https://myaccount.google.com/permissions).

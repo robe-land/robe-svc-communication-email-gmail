@@ -6,7 +6,8 @@ import json
 import logging
 from concurrent.futures import Future
 from dataclasses import dataclass
-from typing import Any, Protocol
+from datetime import datetime, timezone
+from typing import Any, Callable, Literal, Protocol
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from google.cloud import pubsub_v1
@@ -58,6 +59,10 @@ class RetrievalRequest:
     source: str
     email_identity: EmailIdentity
     correlation_id: str
+
+
+RetrievalMode = Literal["synthetic_fixture", "gmail_api"]
+MessageRetriever = Callable[[RetrievalRequest], dict[str, Any]]
 
 
 def decode_push_message(wrapper: Any) -> RetrievalRequest:
@@ -155,10 +160,23 @@ def validate_request(event: dict[str, Any]) -> RetrievalRequest:
     )
 
 
-def build_retrieved_event(request: RetrievalRequest, normalized: dict[str, Any]) -> dict[str, Any]:
+def build_retrieved_event(
+    request: RetrievalRequest,
+    normalized: dict[str, Any],
+    *,
+    occurred_at: str | None = None,
+    validate_thread_identity: bool = True,
+) -> dict[str, Any]:
     identity = request.email_identity
     if normalized.get("id") != identity.source_message_id:
         raise InvalidMessage("The retrieved message identity does not match the request.")
+    if (
+        validate_thread_identity
+        and identity.source_thread_id is not None
+        and normalized.get("threadId") is not None
+        and normalized.get("threadId") != identity.source_thread_id
+    ):
+        raise InvalidMessage("The retrieved thread identity does not match the request.")
     event_identity = json.dumps(
         [
             request.event_id,
@@ -174,7 +192,7 @@ def build_retrieved_event(request: RetrievalRequest, normalized: dict[str, Any])
         "event_id": event_id,
         "event_type": EVENT_TYPE,
         "contract_version": CONTRACT_VERSION,
-        "occurred_at": request.occurred_at,
+        "occurred_at": occurred_at or request.occurred_at,
         "source": SOURCE,
         "correlation_id": request.correlation_id,
         "causation_id": request.event_id,
@@ -196,9 +214,17 @@ class EmailRetrievalService:
         publisher: PublishClient,
         project_id: str,
         event_topic_id: str,
+        message_retriever: MessageRetriever | None = None,
+        retrieval_mode: RetrievalMode = "synthetic_fixture",
     ) -> None:
+        if (message_retriever is None) != (retrieval_mode == "synthetic_fixture"):
+            raise ValueError("A message retriever must be supplied only for Gmail API mode.")
         self._publisher = publisher
         self._event_topic = f"projects/{project_id}/topics/{event_topic_id}"
+        self._message_retriever = message_retriever or (
+            lambda request: get_synthetic_message(request.email_identity.source_message_id)
+        )
+        self._retrieval_mode = retrieval_mode
 
     @classmethod
     def from_environment(cls) -> EmailRetrievalService:
@@ -211,22 +237,32 @@ class EmailRetrievalService:
 
     def handle(self, request: RetrievalRequest) -> dict[str, Any]:
         if request.email_identity.provider != "gmail":
-            raise InvalidMessage("Synthetic retrieval supports only the Gmail provider.")
+            raise InvalidMessage("Email retrieval supports only the Gmail provider.")
         try:
             with telemetry.get_tracer(__name__).start_as_current_span(
                 "email.retrieve",
-                attributes={"robe.retrieval.mode": "synthetic_fixture"},
+                attributes={"robe.retrieval.mode": self._retrieval_mode},
                 record_exception=False,
             ):
-                message = get_synthetic_message(request.email_identity.source_message_id)
+                message = self._message_retriever(request)
         except ValueError as error:
             raise InvalidMessage(str(error)) from error
+        retrieved_at = (
+            datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+            if self._retrieval_mode == "gmail_api"
+            else None
+        )
         with telemetry.get_tracer(__name__).start_as_current_span(
             "email.normalize",
             record_exception=False,
         ):
             normalized = normalize_gmail_message(message)
-        event = build_retrieved_event(request, normalized)
+        event = build_retrieved_event(
+            request,
+            normalized,
+            occurred_at=retrieved_at,
+            validate_thread_identity=self._retrieval_mode == "gmail_api",
+        )
         data = json.dumps(event, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
         with telemetry.get_tracer(__name__).start_as_current_span(
             "messaging.publish",
@@ -248,5 +284,8 @@ class EmailRetrievalService:
                 source=SOURCE,
                 **telemetry.inject_trace_context(),
             ).result(timeout=30)
-        LOGGER.info("Published email retrieval event_id=%s event_type=%s", event["event_id"], EVENT_TYPE)
+        if self._retrieval_mode == "synthetic_fixture":
+            LOGGER.info("Published synthetic email retrieval event_id=%s event_type=%s", event["event_id"], EVENT_TYPE)
+        else:
+            LOGGER.info("Published Gmail retrieval event event_type=%s mode=gmail_api", EVENT_TYPE)
         return event

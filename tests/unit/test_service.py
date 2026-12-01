@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator, FormatChecker
 from opentelemetry.sdk.trace import TracerProvider
@@ -19,7 +20,10 @@ from robe_svc_communication_email_gmail.normalization import normalize_gmail_mes
 from robe_svc_communication_email_gmail import telemetry
 from robe_svc_communication_email_gmail.service import (
     EVENT_TYPE,
+    EmailIdentity,
     EmailRetrievalService,
+    InvalidMessage,
+    RetrievalRequest,
     build_retrieved_event,
     decode_push_message,
     validate_request,
@@ -128,6 +132,23 @@ def test_normalization_strips_html_active_content_and_reports_external_body() ->
     assert normalized["body"] == "Hello"
     assert "external_body_unavailable" in normalized["warnings"]
     assert "do not include" not in normalized["body"]
+
+
+def test_normalization_decodes_mime_encoded_sender_and_subject_headers() -> None:
+    normalized = normalize_gmail_message(
+        {
+            "id": "gmail-fixture-encoded-header",
+            "payload": {
+                "headers": [
+                    {"name": "From", "value": "=?UTF-8?Q?Robe_Example?= <sender@example.test>"},
+                    {"name": "Subject", "value": "=?UTF-8?B?SW50ZXJ2aWV3?="},
+                ],
+            },
+        }
+    )
+
+    assert normalized["sender"] == {"name": "Robe Example", "address": "sender@example.test"}
+    assert normalized["subject"] == "Interview"
 
 
 def test_redelivered_request_produces_identical_event_content_and_identity() -> None:
@@ -413,6 +434,102 @@ def test_source_thread_identity_is_optional() -> None:
         "source_account_id": "synthetic-account-001",
         "source_message_id": "gmail-fixture-001",
     }
+
+
+def test_retrieved_event_rejects_mismatched_live_thread_identity() -> None:
+    request = decode_push_message(push_wrapper(request_event()))
+    normalized = normalize_gmail_message(
+        {
+            "id": "gmail-fixture-001",
+            "threadId": "unexpected-thread",
+            "payload": {"headers": [], "mimeType": "text/plain", "body": {"data": ""}},
+        }
+    )
+
+    with pytest.raises(InvalidMessage, match="thread identity"):
+        build_retrieved_event(request, normalized)
+
+
+def test_live_gmail_uses_shared_normalization_and_event_contract(monkeypatch, caplog) -> None:
+    source_message_id = "actual_message_001"
+    source_thread_id = "actual_thread_001"
+    source_account_id = "opaque-account-id"
+    private_body = "Sensitive live Gmail body."
+    raw_message = {
+        "id": source_message_id,
+        "threadId": source_thread_id,
+        "internalDate": "1772971200000",
+        "payload": {
+            "mimeType": "text/plain",
+            "headers": [
+                {"name": "From", "value": "Private Sender <private@example.test>"},
+                {"name": "Subject", "value": "Private subject"},
+            ],
+            "body": {"data": base64.urlsafe_b64encode(private_body.encode()).decode().rstrip("=")},
+        },
+    }
+    publisher = FakePublisher()
+    request = RetrievalRequest(
+        event_id="6d979cf0-5ef5-4db4-b06c-99b8d7ce80a4",
+        occurred_at="2020-01-01T00:00:00Z",
+        source="local-gmail-retrieval-cli",
+        email_identity=EmailIdentity(
+            provider="gmail",
+            source_account_id=source_account_id,
+            source_message_id=source_message_id,
+            source_thread_id=source_thread_id,
+        ),
+        correlation_id="8d979cf0-5ef5-4db4-b06c-99b8d7ce80a4",
+    )
+    provider = TracerProvider()
+    exporter = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(telemetry, "get_tracer", provider.get_tracer)
+    service = EmailRetrievalService(
+        publisher=publisher,
+        project_id="robe-gmail-private",
+        event_topic_id="communication-email-retrieved",
+        message_retriever=lambda received_request: (
+            raw_message
+            if received_request.email_identity.source_message_id == source_message_id
+            else None
+        ),
+        retrieval_mode="gmail_api",
+    )
+
+    event = service.handle(request)
+
+    assert event["occurred_at"] != request.occurred_at
+    assert event["payload"]["received_at"] == "2026-03-08T12:00:00Z"
+    assert event["payload"]["email_identity"] == {
+        "provider": "gmail",
+        "source_account_id": source_account_id,
+        "source_message_id": source_message_id,
+        "source_thread_id": source_thread_id,
+    }
+    assert event["payload"]["body_text"] == private_body
+    assert publisher.messages[0][0] == (
+        "projects/robe-gmail-private/topics/communication-email-retrieved"
+    )
+
+    schema = json.loads(
+        (Path(__file__).parents[2] / "contracts/email-retrieved.v1.schema.json").read_text()
+    )
+    Draft202012Validator(schema, format_checker=FormatChecker()).validate(event)
+
+    exported_telemetry = repr([(span.name, span.attributes) for span in exporter.get_finished_spans()])
+    for private_value in (
+        source_message_id,
+        source_thread_id,
+        source_account_id,
+        private_body,
+        "Private subject",
+        "private@example.test",
+    ):
+        assert private_value not in exported_telemetry
+        assert private_value not in caplog.text
+    assert any(span.attributes.get("robe.retrieval.mode") == "gmail_api" for span in exporter.get_finished_spans())
+    provider.shutdown()
 
 
 def test_non_gmail_provider_is_rejected_without_publishing() -> None:
